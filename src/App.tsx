@@ -22,20 +22,30 @@ export default function App() {
   const [settings, setSettings] = useState<AudioSettings>(voiceEngine.getSettings());
   const [isGuideOpen, setIsGuideOpen] = useState<boolean>(false);
   const [activeSection, setActiveSection] = useState<string>('presets');
+  const [micErrorCode, setMicErrorCode] = useState<
+    'permission_denied' | 'not_found' | 'not_readable' | 'unsupported' | 'unknown' | null
+  >(null);
 
   // Handle engine toggle
-  const handleToggleEngine = async () => {
+  const handleToggleEngine = async (deviceId?: string): Promise<boolean> => {
     if (isRunning) {
       voiceEngine.stop();
       setIsRunning(false);
+      setMicErrorCode(null);
+      return false;
     } else {
-      const success = await voiceEngine.start();
+      const success = await voiceEngine.start(deviceId);
       if (success) {
         setIsRunning(true);
+        setMicErrorCode(null);
         // Apply active preset
         voiceEngine.applyPreset(currentPreset);
         setSettings(voiceEngine.getSettings());
+        return true;
       }
+      setIsRunning(false);
+      setMicErrorCode(voiceEngine.getLastError()?.code ?? 'unknown');
+      return false;
     }
   };
 
@@ -44,10 +54,13 @@ export default function App() {
     const success = await voiceEngine.start();
     if (success) {
       setIsRunning(true);
+      setMicErrorCode(null);
       voiceEngine.applyPreset(currentPreset);
       setSettings(voiceEngine.getSettings());
       return true;
     }
+    setMicErrorCode(voiceEngine.getLastError()?.code ?? 'unknown');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
     return false;
   };
 
@@ -155,6 +168,8 @@ export default function App() {
           onToggleEngine={handleToggleEngine}
           audioSettingsLoopback={settings.loopback}
           onToggleLoopback={handleLoopbackChange}
+          micErrorCode={micErrorCode}
+          onClearMicError={() => setMicErrorCode(null)}
         />
 
         {/* Voice Presets Grid */}
@@ -218,7 +233,9 @@ export default function App() {
         </button>
 
         <button
-          onClick={handleToggleEngine}
+          onClick={() => {
+            void handleToggleEngine();
+          }}
           className={`w-11 h-11 -mt-4 rounded-full flex items-center justify-center text-white shadow-lg transition active:scale-95 border-2 ${
             isRunning
               ? 'bg-emerald-600 border-emerald-400 shadow-emerald-600/40 animate-pulse'

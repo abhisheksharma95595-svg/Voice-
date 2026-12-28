@@ -1,15 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Mic, MicOff, Play, Square, Activity, Settings2, Sparkles, Volume2 } from 'lucide-react';
+import { Mic, MicOff, Activity, Settings2, Sparkles, AlertTriangle, X, RefreshCw } from 'lucide-react';
 import { voiceEngine, PRESETS } from '../audio/VoiceEngine';
 import { PresetId } from '../types/voice';
+
+type MicErrorCode = 'permission_denied' | 'not_found' | 'not_readable' | 'unsupported' | 'unknown' | null;
 
 interface StatusCardProps {
   isRunning: boolean;
   currentPreset: PresetId;
   lang: 'hi' | 'en';
-  onToggleEngine: () => void;
+  onToggleEngine: (deviceId?: string) => Promise<boolean>;
   audioSettingsLoopback: boolean;
   onToggleLoopback: (val: boolean) => void;
+  micErrorCode: MicErrorCode;
+  onClearMicError: () => void;
 }
 
 export const StatusCard: React.FC<StatusCardProps> = ({
@@ -19,6 +23,8 @@ export const StatusCard: React.FC<StatusCardProps> = ({
   onToggleEngine,
   audioSettingsLoopback,
   onToggleLoopback,
+  micErrorCode,
+  onClearMicError,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const animationFrameRef = useRef<number | null>(null);
@@ -30,9 +36,12 @@ export const StatusCard: React.FC<StatusCardProps> = ({
 
   const activePresetInfo = PRESETS[currentPreset] || PRESETS.normal;
 
-  // Enumerate microphones
+  // Enumerate microphones (and refresh device labels once mic is active)
   useEffect(() => {
     async function loadDevices() {
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.enumerateDevices !== 'function') {
+        return;
+      }
       try {
         const devList = await navigator.mediaDevices.enumerateDevices();
         const audioInputs = devList.filter((d) => d.kind === 'audioinput');
@@ -41,11 +50,11 @@ export const StatusCard: React.FC<StatusCardProps> = ({
           setSelectedDeviceId(audioInputs[0].deviceId);
         }
       } catch (err) {
-        console.error('Error fetching audio devices:', err);
+        console.warn('Unable to list audio devices:', err);
       }
     }
     loadDevices();
-  }, []);
+  }, [isRunning]);
 
   // Visualizer loop on canvas
   useEffect(() => {
@@ -155,16 +164,26 @@ export const StatusCard: React.FC<StatusCardProps> = ({
     };
   }, [isRunning]);
 
+  const handleToggleMic = () => {
+    void onToggleEngine(selectedDeviceId || undefined);
+  };
+
   // Quick 3-Second Voice Check
   const handleQuickTest = async () => {
     if (!isRunning) {
-      await onToggleEngine();
+      const started = await onToggleEngine(selectedDeviceId || undefined);
+      if (!started) return;
     }
     setIsQuickTesting(true);
     setQuickTestStatus(lang === 'hi' ? '3 सेकंड बोलें... (रिकॉर्डिंग)' : 'Speak now for 3s... (Recording)');
 
     // Start recording internally
-    voiceEngine.startRecording();
+    const recStarted = voiceEngine.startRecording();
+    if (!recStarted) {
+      setIsQuickTesting(false);
+      setQuickTestStatus('');
+      return;
+    }
 
     setTimeout(async () => {
       setQuickTestStatus(lang === 'hi' ? 'प्रोसेसिंग...' : 'Processing...');
@@ -174,16 +193,84 @@ export const StatusCard: React.FC<StatusCardProps> = ({
         const audioUrl = URL.createObjectURL(blob);
         const audio = new Audio(audioUrl);
         audio.onended = () => {
+          URL.revokeObjectURL(audioUrl);
           setIsQuickTesting(false);
           setQuickTestStatus('');
         };
-        audio.play();
+        try {
+          await audio.play();
+        } catch {
+          URL.revokeObjectURL(audioUrl);
+          setIsQuickTesting(false);
+          setQuickTestStatus('');
+        }
       } else {
         setIsQuickTesting(false);
         setQuickTestStatus('');
       }
     }, 3200);
   };
+
+  const getMicErrorContent = (code: Exclude<MicErrorCode, null>) => {
+    if (lang === 'hi') {
+      switch (code) {
+        case 'permission_denied':
+          return {
+            title: 'माइक्रोफोन परमिशन बंद है (Permission Denied)',
+            body: 'ब्राउज़र या ऐप सेटिंग्स में माइक्रोफोन को Allow करें और नीचे Retry दबाएँ। (Chrome में URL बार के लॉक/सेटिंग्स आइकन से Allow करें।)',
+          };
+        case 'not_found':
+          return {
+            title: 'कोई माइक्रोफोन नहीं मिला',
+            body: 'कृपया हेडसेट/माइक कनेक्ट करें और दोबारा कोशिश करें।',
+          };
+        case 'not_readable':
+          return {
+            title: 'माइक्रोफोन किसी अन्य ऐप द्वारा उपयोग में है',
+            body: 'अन्य रिकॉर्डर/कॉल ऐप बंद करें और फिर से Retry दबाएँ।',
+          };
+        case 'unsupported':
+          return {
+            title: 'ब्राउज़र माइक सपोर्ट नहीं करता',
+            body: 'कृपया इस ऐप को HTTPS लिंक या नवीनतम Chrome/Android ऐप में खोलें।',
+          };
+        default:
+          return {
+            title: 'ऑडियो इंजन शुरू नहीं हो सका',
+            body: 'कृपया माइक परमिशन चेक करें और फिर से प्रयास करें।',
+          };
+      }
+    }
+    switch (code) {
+      case 'permission_denied':
+        return {
+          title: 'Microphone permission denied',
+          body: 'Allow microphone access in your browser site settings (lock/settings icon in the address bar) or Android app permissions, then tap Retry.',
+        };
+      case 'not_found':
+        return {
+          title: 'No microphone found',
+          body: 'Connect a microphone or headset and try again.',
+        };
+      case 'not_readable':
+        return {
+          title: 'Microphone is busy',
+          body: 'Close any other app using your microphone (calls, recorders) and tap Retry.',
+        };
+      case 'unsupported':
+        return {
+          title: 'Microphone API unavailable',
+          body: 'Open this app over HTTPS in a modern browser or the Android APK.',
+        };
+      default:
+        return {
+          title: 'Could not start audio engine',
+          body: 'Check your microphone permissions and try again.',
+        };
+    }
+  };
+
+  const micError = micErrorCode ? getMicErrorContent(micErrorCode) : null;
 
   return (
     <section className="cyber-card rounded-2xl p-5 sm:p-6 relative overflow-hidden transition-all duration-300">
@@ -269,7 +356,7 @@ export const StatusCard: React.FC<StatusCardProps> = ({
         {/* Right Side: Main Switch Button */}
         <div className="flex flex-col items-center shrink-0">
           <button
-            onClick={onToggleEngine}
+            onClick={handleToggleMic}
             className={`w-28 h-28 rounded-full flex flex-col items-center justify-center gap-1.5 shadow-2xl transition duration-300 transform active:scale-95 border-4 ${
               isRunning
                 ? 'bg-gradient-to-br from-emerald-600 to-emerald-950 border-emerald-400/50 shadow-emerald-500/30'
@@ -303,6 +390,38 @@ export const StatusCard: React.FC<StatusCardProps> = ({
           </span>
         </div>
       </div>
+
+      {/* Inline Microphone Permission / Error Alert */}
+      {micError && (
+        <div
+          role="alert"
+          className="mt-5 p-3.5 rounded-xl bg-red-950/50 border border-red-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3 relative z-10"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+            <div className="text-xs">
+              <p className="font-semibold text-red-200">{micError.title}</p>
+              <p className="text-slate-300 mt-0.5 leading-relaxed">{micError.body}</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+            <button
+              onClick={handleToggleMic}
+              className="px-3 py-1.5 rounded-lg bg-red-500/20 hover:bg-red-500/30 border border-red-400/40 text-red-100 text-xs font-semibold flex items-center gap-1.5 transition"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>{lang === 'hi' ? 'Retry' : 'Retry'}</span>
+            </button>
+            <button
+              onClick={onClearMicError}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition"
+              aria-label={lang === 'hi' ? 'बंद करें' : 'Dismiss'}
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Visualizer Canvas Section */}
       <div className="mt-6 bg-black/60 rounded-xl p-3 border border-white/5">

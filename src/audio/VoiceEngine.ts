@@ -284,6 +284,7 @@ export class VoiceEngine {
 
   // State
   private isRunning = false;
+  private lastError: { code: 'permission_denied' | 'not_found' | 'not_readable' | 'unsupported' | 'unknown'; message: string } | null = null;
   private currentPreset: PresetId = 'normal';
   private settings: AudioSettings = {
     pitchSemitones: 0,
@@ -324,10 +325,50 @@ export class VoiceEngine {
     });
   }
 
+  public getLastError() {
+    return this.lastError;
+  }
+
+  public clearLastError() {
+    this.lastError = null;
+  }
+
   public async start(deviceId?: string): Promise<boolean> {
     if (this.isRunning) return true;
+    this.lastError = null;
+
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      this.lastError = {
+        code: 'unsupported',
+        message: 'Microphone API is unavailable. Please open the app over HTTPS in a supported browser.',
+      };
+      return false;
+    }
 
     try {
+      // Request microphone stream first before initializing AudioContext/worklets
+      const preferredConstraints: MediaStreamConstraints = {
+        audio: {
+          ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+          echoCancellation: false,
+          autoGainControl: false,
+          noiseSuppression: false,
+          channelCount: 1,
+        },
+      };
+
+      try {
+        this.stream = await navigator.mediaDevices.getUserMedia(preferredConstraints);
+      } catch (constraintErr) {
+        const errName = (constraintErr as DOMException)?.name;
+        if (errName === 'OverconstrainedError' || errName === 'TypeError') {
+          // Retry with default audio constraints for broader mobile/headset compatibility
+          this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        } else {
+          throw constraintErr;
+        }
+      }
+
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AudioCtx({ latencyHint: 'interactive' });
 
@@ -349,18 +390,6 @@ export class VoiceEngine {
         }
       }
 
-      // Audio Constraints optimized for clean gaming voice processing
-      const constraints: MediaStreamConstraints = {
-        audio: {
-          deviceId: deviceId ? { exact: deviceId } : undefined,
-          echoCancellation: false,
-          autoGainControl: false,
-          noiseSuppression: false,
-          channelCount: 1,
-        },
-      };
-
-      this.stream = await navigator.mediaDevices.getUserMedia(constraints);
       this.sourceNode = this.ctx.createMediaStreamSource(this.stream);
 
       // Low Cut (Highpass at 80Hz - cuts mic handling noise / wind)
@@ -533,7 +562,36 @@ export class VoiceEngine {
       this.applyPreset(this.currentPreset);
       return true;
     } catch (err) {
-      console.error('Failed to start audio engine:', err);
+      const domErr = err as DOMException;
+      const errName = domErr?.name || '';
+      const errMsg = domErr?.message || 'Unable to access microphone.';
+
+      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError' || /permission/i.test(errMsg)) {
+        this.lastError = {
+          code: 'permission_denied',
+          message: errMsg,
+        };
+        console.warn('Microphone permission denied:', errMsg);
+      } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+        this.lastError = {
+          code: 'not_found',
+          message: errMsg,
+        };
+        console.warn('No microphone device found:', errMsg);
+      } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+        this.lastError = {
+          code: 'not_readable',
+          message: errMsg,
+        };
+        console.warn('Microphone is busy or unreadable:', errMsg);
+      } else {
+        this.lastError = {
+          code: 'unknown',
+          message: errMsg,
+        };
+        console.error('Failed to start audio engine:', err);
+      }
+
       this.stop();
       return false;
     }
